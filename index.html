@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <title>线之家</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ─── Canvas setup ────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── Words that fall from the sky ────────────────────────────────────────────
+const WORDS = [
+  '世界之窗','南郊猫园','矫正牙塔','全家福','桑叶','停电',
+  '成绩单','长沙话','晒衣架','西安','南京','火车南',
+  '公交车','红士公园','漫画家','雨伞','雨花','苞比蛙蛙',
+  '植物园','除花','世之园','世界之夏','雨衣','世界之窗',
+];
+
+// ─── House geometry (0‒1 fractions, mapped to canvas at draw time) ────────────
+// Points are [x, y] in unit space; house fits roughly 0.1‥0.9 × 0.18‥0.82
+const HP = {
+  peak   : [0.500, 0.185],
+  cTL    : [0.448, 0.105],  // chimney top-left
+  cTR    : [0.518, 0.105],
+  cBL    : [0.448, 0.230],
+  cBR    : [0.518, 0.230],
+  eL     : [0.090, 0.420],  // eave left
+  eR     : [0.910, 0.420],  // eave right
+  wTL    : [0.120, 0.420],  // wall top-left
+  wTR    : [0.880, 0.420],
+  wBL    : [0.120, 0.820],
+  wBR    : [0.880, 0.820],
+  // left window
+  win1TL : [0.155, 0.470],
+  win1TR : [0.320, 0.470],
+  win1BL : [0.155, 0.620],
+  win1BR : [0.320, 0.620],
+  // right window
+  win2TL : [0.680, 0.470],
+  win2TR : [0.845, 0.470],
+  win2BL : [0.680, 0.620],
+  win2BR : [0.845, 0.620],
+  // door
+  dTL    : [0.420, 0.600],
+  dTR    : [0.580, 0.600],
+  dBL    : [0.420, 0.820],
+  dBR    : [0.580, 0.820],
+};
+
+// Outline segments (pairs of HP keys)
+const OUTLINE = [
+  // roof
+  ['peak','eL'],['peak','eR'],
+  // chimney
+  ['cTL','cTR'],['cTL','cBL'],['cTR','cBR'],
+  // walls
+  ['wTL','wTR'],['wTL','wBL'],['wTR','wBR'],['wBL','wBR'],
+  // left window
+  ['win1TL','win1TR'],['win1TR','win1BR'],['win1BR','win1BL'],['win1BL','win1TL'],
+  ['win1TL','win1BR'],['win1TR','win1BL'],
+  // right window
+  ['win2TL','win2TR'],['win2TR','win2BR'],['win2BR','win2BL'],['win2BL','win2TL'],
+  ['win2TL','win2BR'],['win2TR','win2BL'],
+  // door
+  ['dTL','dTR'],['dTR','dBR'],['dBR','dBL'],['dBL','dTL'],
+];
+
+// Pool of interior anchor points for web-lines
+const ANCHORS = [
+  'peak','eL','eR','wTL','wTR','wBL','wBR',
+  'win1TL','win1TR','win1BL','win1BR',
+  'win2TL','win2TR','win2BL','win2BR',
+  'dTL','dTR','dBL','dBR',
+  'cTL','cTR','cBL','cBR',
+];
+
+// Web lines that accumulate as seaweed lands
+const webLines = [];
+
+function p(key) {
+  const [fx, fy] = HP[key];
+  return { x: fx * W, y: fy * H };
+}
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+function rand(lo, hi)   { return lo + Math.random() * (hi - lo); }
+function pick(arr)      { return arr[Math.floor(Math.random() * arr.length)]; }
+
+// ─── Seaweed particle ─────────────────────────────────────────────────────────
+class Seaweed {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.x     = rand(0.15, 0.85) * W;
+    this.y     = -rand(60, 140);
+    this.vy    = rand(1.2, 2.4);
+    this.phase = rand(0, Math.PI * 2);
+    this.amp   = rand(6, 14);
+    this.freq  = rand(0.04, 0.09);
+    this.seg   = Math.floor(rand(6, 11));   // number of segments
+    this.len   = rand(28, 50);              // segment length
+    this.word  = pick(WORDS);
+    this.alpha = 1;
+    this.landed = false;
+    this.landY  = 0;
+    this.landAlpha = 0;
+    this.landTimer  = 0;
+  }
+
+  // Return the y of the roof at this x (piecewise linear)
+  roofY(x) {
+    const peakX = HP.peak[0] * W;
+    const peakY = HP.peak[1] * H;
+    const eaveLX = HP.eL[0] * W;
+    const eaveRX = HP.eR[0] * W;
+    const eaveY  = HP.eL[1] * H;  // eaves are at the same y
+
+    if (x < peakX) {
+      const t = (x - eaveLX) / (peakX - eaveLX);
+      return lerp(eaveY, peakY, t);
+    } else {
+      const t = (x - peakX) / (eaveRX - peakX);
+      return lerp(peakY, eaveY, t);
+    }
+  }
+
+  update(dt) {
+    if (this.landed) {
+      this.landAlpha = Math.min(1, this.landAlpha + dt * 0.002);
+      this.landTimer += dt;
+      return;
+    }
+    this.y    += this.vy;
+    this.phase += 0.03;
+
+    const ry = this.roofY(this.x);
+    if (this.y >= ry - 10) {
+      this.landed = true;
+      this.landY  = ry;
+      this.x = Math.max(0.12 * W, Math.min(0.88 * W, this.x));
+      // add a new web line
+      const a = pick(ANCHORS);
+      const b = pick(ANCHORS.filter(k => k !== a));
+      webLines.push({ a, b, alpha: 0 });
+    }
+  }
+
+  drawSeaweed() {
+    if (this.landed) return;
+    ctx.save();
+    ctx.strokeStyle = `rgba(200,220,255,${this.alpha * 0.85})`;
+    ctx.lineWidth   = 1.5;
+    ctx.lineCap     = 'round';
+    ctx.lineJoin    = 'round';
+    ctx.beginPath();
+
+    let cx = this.x, cy = this.y;
+    ctx.moveTo(cx, cy);
+
+    for (let i = 0; i < this.seg; i++) {
+      const t     = i / this.seg;
+      const sway  = Math.sin(this.phase + i * 0.7) * this.amp * (1 - t * 0.4);
+      const nx    = cx + sway;
+      const ny    = cy + this.len;
+      const cpx   = cx + sway * 1.6;
+      const cpy   = cy + this.len * 0.5;
+      ctx.quadraticCurveTo(cpx, cpy, nx, ny);
+      cx = nx; cy = ny;
+    }
+    ctx.stroke();
+
+    // glowing tip
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(180,230,255,${this.alpha})`;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawText() {
+    if (!this.landed) return;
+    ctx.save();
+    ctx.globalAlpha = this.landAlpha;
+    ctx.font        = `${Math.floor(W * 0.016)}px sans-serif`;
+    ctx.fillStyle   = '#e8f0ff';
+    ctx.textAlign   = 'center';
+    ctx.fillText(this.word, this.x, this.landY - 6);
+    ctx.restore();
+  }
+}
+
+// ─── Rain streaks ─────────────────────────────────────────────────────────────
+const RAIN = Array.from({ length: 60 }, () => ({
+  x  : rand(0, 1),
+  y  : rand(0, 1),
+  len: rand(0.04, 0.12),
+  vy : rand(0.004, 0.009),
+  a  : rand(0.05, 0.25),
+}));
+
+function drawRain() {
+  ctx.save();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth   = 0.8;
+  for (const r of RAIN) {
+    ctx.globalAlpha = r.a;
+    ctx.beginPath();
+    ctx.moveTo(r.x * W, r.y * H);
+    ctx.lineTo(r.x * W, (r.y + r.len) * H);
+    ctx.stroke();
+    r.y += r.vy;
+    if (r.y > 1.1) { r.y = -r.len; r.x = rand(0, 1); }
+  }
+  ctx.restore();
+}
+
+// ─── House outline ────────────────────────────────────────────────────────────
+function drawOutline() {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(200,210,255,0.75)';
+  ctx.lineWidth   = 1;
+  for (const [ak, bk] of OUTLINE) {
+    const a = p(ak), b = p(bk);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ─── Web lines (grow in as seaweed lands) ────────────────────────────────────
+function drawWebLines() {
+  ctx.save();
+  for (const ln of webLines) {
+    ln.alpha = Math.min(0.25, ln.alpha + 0.002);
+    const a = p(ln.a), b = p(ln.b);
+    ctx.strokeStyle = `rgba(180,200,255,${ln.alpha})`;
+    ctx.lineWidth   = 0.6;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ─── Seaweed pool ─────────────────────────────────────────────────────────────
+const POOL = Array.from({ length: 6 }, () => new Seaweed());
+let spawnTimer = 0;
+
+function maybeSpawn(dt) {
+  spawnTimer += dt;
+  if (spawnTimer > 1800) {
+    spawnTimer = 0;
+    // recycle an old landed one
+    const old = POOL.find(s => s.landed && s.landTimer > 6000);
+    if (old) old.reset();
+  }
+}
+
+// ─── Main loop ────────────────────────────────────────────────────────────────
+let last = 0;
+function loop(ts) {
+  const dt = ts - last; last = ts;
+
+  // Fade trail
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawRain();
+  drawWebLines();
+  drawOutline();
+
+  for (const s of POOL) {
+    s.update(dt);
+    s.drawSeaweed();
+    s.drawText();
+  }
+
+  maybeSpawn(dt);
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

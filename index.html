@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <title>海草房 · Haicao House</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #000; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = canvas.width  = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+  buildRoofLUT();
+}
+window.addEventListener('resize', resize);
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+// ── keywords extracted from the essay ────────────────────────────────────────
+const WORDS = [
+  'vernacular heritage', 'material flow', 'seagrass roof',
+  'entanglement',        'coastal Shandong', 'hand thatching',
+  'social relations',    'dirty materialism','seasonal sourcing',
+  'roofing craft',       'village labour',   'dwelling',
+  'preservation',        'material practice','aquaculture',
+  'urbanisation',        'labor-intensive',  'ecological',
+  'marine grass',        'tidal rhythms',    'gathering',
+  'repair & thickening', 'alive',            'material process',
+  'Haicao House',        'vernacular type',  'follow the material',
+  'broken flow',         'salt & tide',      'stone wall',
+];
+
+// ── Rongcheng Haicao House layout (unit fractions → canvas px) ───────────────
+// The distinctive feature: very thick rounded thatched roof, taller than the walls
+function L() {
+  const cx       = W * 0.50;
+  const roofTopY = H * 0.09;   // crown of the rounded roof
+  const eaveY    = H * 0.60;   // bottom edge of roof (eave line)
+  const wallBotY = H * 0.84;   // ground level
+  const wallL    = W * 0.16;
+  const wallR    = W * 0.84;
+  const eaveL    = W * 0.055;  // eave extends well past walls
+  const eaveR    = W * 0.945;
+  return { cx, roofTopY, eaveY, wallBotY, wallL, wallR, eaveL, eaveR };
+}
+
+// ── Roof LUT: y of outer roof surface at each x pixel ────────────────────────
+const LUT_N = 1000;
+let roofLUT = new Float32Array(LUT_N);
+
+function bzX(p, t) { const m=1-t; return m*m*m*p[0][0]+3*m*m*t*p[1][0]+3*m*t*t*p[2][0]+t*t*t*p[3][0]; }
+function bzY(p, t) { const m=1-t; return m*m*m*p[0][1]+3*m*m*t*p[1][1]+3*m*t*t*p[2][1]+t*t*t*p[3][1]; }
+
+function buildRoofLUT() {
+  const { cx, roofTopY, eaveY, eaveL, eaveR } = L();
+  roofLUT.fill(eaveY + 20);
+
+  // Left-half bezier: eaveL → peak
+  // Haicao roof starts almost horizontal at eave, then sweeps steeply up
+  const lp = [
+    [eaveL,                                    eaveY],
+    [eaveL + (cx - eaveL) * 0.06,             eaveY - (eaveY - roofTopY) * 0.32],
+    [eaveL + (cx - eaveL) * 0.52,             roofTopY + (eaveY - roofTopY) * 0.06],
+    [cx,                                        roofTopY],
+  ];
+  // Right-half (mirror)
+  const rp = [
+    [eaveR,                                    eaveY],
+    [eaveR - (eaveR - cx) * 0.06,             eaveY - (eaveY - roofTopY) * 0.32],
+    [eaveR - (eaveR - cx) * 0.52,             roofTopY + (eaveY - roofTopY) * 0.06],
+    [cx,                                        roofTopY],
+  ];
+
+  for (let i = 0; i <= 4000; i++) {
+    const t  = i / 4000;
+    for (const pts of [lp, rp]) {
+      const bx  = bzX(pts, t);
+      const by  = bzY(pts, t);
+      const idx = Math.round(bx / W * LUT_N);
+      if (idx >= 0 && idx < LUT_N && by < roofLUT[idx]) roofLUT[idx] = by;
+    }
+  }
+  // fill sparse gaps
+  for (let i = 1; i < LUT_N - 1; i++) {
+    if (roofLUT[i] > eaveY + 5) roofLUT[i] = (roofLUT[i-1] + roofLUT[i+1]) / 2;
+  }
+}
+
+function roofY(x) {
+  const idx = Math.max(0, Math.min(LUT_N-1, Math.round(x / W * LUT_N)));
+  return roofLUT[idx];
+}
+
+// ── Draw Haicao House ─────────────────────────────────────────────────────────
+function drawHouse() {
+  const { cx, roofTopY, eaveY, wallBotY, wallL, wallR, eaveL, eaveR } = L();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(210, 222, 255, 0.72)';
+  ctx.lineWidth   = 1.1;
+  ctx.lineCap     = 'round';
+  ctx.lineJoin    = 'round';
+
+  // ─ outer roof silhouette (thick rounded dome) ─
+  ctx.beginPath();
+  ctx.moveTo(eaveL, eaveY);
+  ctx.bezierCurveTo(
+    eaveL + (cx - eaveL) * 0.06,  eaveY - (eaveY - roofTopY) * 0.32,
+    eaveL + (cx - eaveL) * 0.52,  roofTopY + (eaveY - roofTopY) * 0.06,
+    cx, roofTopY
+  );
+  ctx.bezierCurveTo(
+    eaveR - (eaveR - cx) * 0.52,  roofTopY + (eaveY - roofTopY) * 0.06,
+    eaveR - (eaveR - cx) * 0.06,  eaveY - (eaveY - roofTopY) * 0.32,
+    eaveR, eaveY
+  );
+  ctx.stroke();
+
+  // eave baseline
+  ctx.beginPath();
+  ctx.moveTo(eaveL, eaveY);
+  ctx.lineTo(eaveR, eaveY);
+  ctx.stroke();
+
+  // ─ thatch depth lines (inner parallel curves, suggest thick roof) ─
+  for (let layer = 1; layer <= 4; layer++) {
+    const ix = layer * W * 0.020;
+    const iy = layer * H * 0.010;
+    ctx.globalAlpha = 0.14 + layer * 0.04;
+    ctx.beginPath();
+    ctx.moveTo(eaveL + ix, eaveY - iy * 0.4);
+    ctx.bezierCurveTo(
+      eaveL + ix + (cx - eaveL - ix) * 0.06,  eaveY - iy * 0.4 - (eaveY - roofTopY - iy) * 0.30,
+      eaveL + ix + (cx - eaveL - ix) * 0.52,  roofTopY + iy * 2.5,
+      cx,  roofTopY + iy * 3 * layer * 0.6
+    );
+    ctx.bezierCurveTo(
+      eaveR - ix - (eaveR - cx - ix) * 0.52,  roofTopY + iy * 2.5,
+      eaveR - ix - (eaveR - cx - ix) * 0.06,  eaveY - iy * 0.4 - (eaveY - roofTopY - iy) * 0.30,
+      eaveR - ix, eaveY - iy * 0.4
+    );
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // ─ thatching texture (short diagonal lines along roof surface) ─
+  ctx.globalAlpha = 0.12;
+  ctx.lineWidth = 0.7;
+  for (let xi = 0; xi < 28; xi++) {
+    const t   = xi / 27;
+    const rx  = eaveL + (eaveR - eaveL) * t;
+    const ry  = roofY(rx);
+    if (ry > eaveY + 5) continue;
+    const len = H * 0.035;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry);
+    ctx.lineTo(rx - len * 0.3, ry + len);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.lineWidth   = 1.1;
+
+  // ─ stone walls ─
+  const wallTopY = eaveY;
+  ctx.beginPath();
+  ctx.rect(wallL, wallTopY, wallR - wallL, wallBotY - wallTopY);
+  ctx.stroke();
+
+  // horizontal stone courses
+  ctx.globalAlpha = 0.22;
+  for (let r = 1; r <= 5; r++) {
+    const wy = wallTopY + (wallBotY - wallTopY) * r / 6;
+    ctx.beginPath(); ctx.moveTo(wallL, wy); ctx.lineTo(wallR, wy); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // ─ left window ─
+  const ww = (wallR - wallL) * 0.155;
+  const wh = (wallBotY - wallTopY) * 0.36;
+  const wy = wallTopY + (wallBotY - wallTopY) * 0.13;
+  const wx1 = wallL + (wallR - wallL) * 0.09;
+  ctx.beginPath(); ctx.rect(wx1, wy, ww, wh); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(wx1 + ww/2, wy);       ctx.lineTo(wx1 + ww/2, wy + wh);
+  ctx.moveTo(wx1,        wy + wh/2); ctx.lineTo(wx1 + ww,  wy + wh/2);
+  ctx.stroke();
+
+  // ─ right window ─
+  const wx2 = wallR - (wallR - wallL) * 0.09 - ww;
+  ctx.beginPath(); ctx.rect(wx2, wy, ww, wh); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(wx2 + ww/2, wy);       ctx.lineTo(wx2 + ww/2, wy + wh);
+  ctx.moveTo(wx2,        wy + wh/2); ctx.lineTo(wx2 + ww,  wy + wh/2);
+  ctx.stroke();
+
+  // ─ door with rounded arch ─
+  const dw = (wallR - wallL) * 0.155;
+  const dh = (wallBotY - wallTopY) * 0.52;
+  const dx = cx - dw / 2;
+  const dy = wallBotY - dh;
+  ctx.beginPath(); ctx.rect(dx, dy + dw/2, dw, dh - dw/2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, dy + dw/2, dw/2, Math.PI, 0); ctx.stroke();
+
+  // ─ chimney (just right of centre) ─
+  const chX  = cx + W * 0.085;
+  const chW  = W * 0.036;
+  const chRY = roofY(chX + chW / 2);
+  const chTY = chRY - H * 0.075;
+  ctx.beginPath(); ctx.rect(chX, chTY, chW, chRY - chTY + 2); ctx.stroke();
+  // chimney cap
+  ctx.beginPath();
+  ctx.moveTo(chX - chW * 0.25, chTY);
+  ctx.lineTo(chX + chW * 1.25, chTY);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// ── Seagrass blade (line-art style, like the real seagrass photo) ─────────────
+// Draws one blade: elongated ribbon with two outlined edges + central midrib.
+// base = (bx, by) = bottom of blade; blade extends UPWARD.
+function drawBlade(bx, by, len, tiltRad, bendRad, alpha, col) {
+  const N      = 18;
+  const wBase  = len * 0.058;   // ribbon width at base, tapers toward tip
+
+  // build centreline points
+  const cl = [];
+  for (let i = 0; i <= N; i++) {
+    const t    = i / N;
+    const bend = bendRad * t * t;            // curvature increases toward tip
+    const ang  = tiltRad + bend;
+    cl.push({
+      x: bx + Math.sin(ang) * len * t,
+      y: by - Math.cos(tiltRad) * len * t,
+      w: wBase * (1 - t * 0.90),            // taper to almost nothing at tip
+    });
+  }
+
+  // perpendicular offsets for left/right edge
+  const lft = [], rgt = [];
+  for (let i = 0; i <= N; i++) {
+    const pt = cl[i];
+    let tx = (i < N) ? cl[i+1].x - pt.x : pt.x - cl[i-1].x;
+    let ty = (i < N) ? cl[i+1].y - pt.y : pt.y - cl[i-1].y;
+    const d = Math.hypot(tx, ty) || 1;
+    lft.push({ x: pt.x + (-ty/d) * pt.w, y: pt.y + ( tx/d) * pt.w });
+    rgt.push({ x: pt.x + ( ty/d) * pt.w, y: pt.y + (-tx/d) * pt.w });
+  }
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle  = col;
+  ctx.lineWidth    = 0.85;
+  ctx.lineCap      = 'round';
+
+  // left edge
+  ctx.beginPath();
+  ctx.moveTo(lft[0].x, lft[0].y);
+  for (let i = 1; i <= N; i++) ctx.lineTo(lft[i].x, lft[i].y);
+  ctx.stroke();
+
+  // right edge
+  ctx.beginPath();
+  ctx.moveTo(rgt[0].x, rgt[0].y);
+  for (let i = 1; i <= N; i++) ctx.lineTo(rgt[i].x, rgt[i].y);
+  ctx.stroke();
+
+  // central midrib (dimmer)
+  ctx.globalAlpha = alpha * 0.40;
+  ctx.lineWidth   = 0.55;
+  ctx.beginPath();
+  ctx.moveTo(cl[0].x, cl[0].y);
+  for (let i = 1; i <= N; i++) ctx.lineTo(cl[i].x, cl[i].y);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+// ── SeaweedParticle: a falling bundle of 2-4 blades ──────────────────────────
+class SeaweedParticle {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.x         = rand(0.10, 0.90) * W;
+    this.y         = rand(-160, -50);        // start above screen
+    this.vy        = rand(0.9, 1.8);
+    this.swayAng   = rand(0, Math.PI * 2);
+    this.swaySpd   = rand(0.018, 0.032);
+    this.swayAmp   = rand(0.25, 0.60);       // max sway angle (rad)
+
+    const n = Math.floor(rand(2, 5));
+    this.blades = Array.from({ length: n }, () => ({
+      len   : rand(H * 0.065, H * 0.130),
+      tilt0 : rand(-0.55, 0.55),             // resting tilt
+      bend  : rand(-0.75, 0.75),
+      offset: rand(-W * 0.008, W * 0.008),   // horizontal spread within bundle
+    }));
+
+    this.word      = pick(WORDS);
+    this.landed    = false;
+    this.landY     = 0;
+    this.textAlpha = 0;
+    this.age       = 0;
+  }
+
+  update(dt) {
+    if (this.landed) { this.age += dt; this.textAlpha = Math.min(1, this.textAlpha + dt * 0.0010); return; }
+    this.y       += this.vy;
+    this.swayAng += this.swaySpd;
+    const maxLen  = Math.max(...this.blades.map(b => b.len));
+    // collision: base (bottom of bundle) hits the roof
+    if (this.y >= roofY(this.x) - maxLen * 0.05) {
+      this.landed = true;
+      this.landY  = roofY(this.x);
+      addWebLine();
+    }
+  }
+
+  draw() {
+    if (this.landed) return;
+    const sway = Math.sin(this.swayAng) * this.swayAmp;
+    for (const b of this.blades) {
+      drawBlade(
+        this.x + b.offset, this.y,
+        b.len,
+        b.tilt0 + sway,
+        b.bend,
+        0.82,
+        'rgba(210, 238, 218, 0.88)'   // pale green-white, line-art style
+      );
+    }
+  }
+
+  drawText() {
+    if (!this.landed || this.textAlpha <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = this.textAlpha;
+    ctx.font        = '12px Georgia, "Times New Roman", serif';
+    ctx.fillStyle   = '#ccdde8';
+    ctx.textAlign   = 'center';
+    ctx.fillText(this.word, this.x, this.landY - 7);
+    ctx.restore();
+  }
+}
+
+// ── Web lines (accumulate inside the house as seaweed lands) ─────────────────
+const webLines = [];
+const MAX_LINES = 300;
+
+function addWebLine() {
+  if (webLines.length >= MAX_LINES) return;
+  const { cx, roofTopY, eaveY, wallBotY, wallL, wallR, eaveL, eaveR } = L();
+  const anchors = [
+    [cx,    roofTopY],
+    [eaveL + (eaveR-eaveL)*0.25, roofTopY + (eaveY-roofTopY)*0.45],
+    [eaveL + (eaveR-eaveL)*0.75, roofTopY + (eaveY-roofTopY)*0.45],
+    [eaveL, eaveY],  [eaveR, eaveY],
+    [wallL, eaveY],  [wallR, eaveY],
+    [wallL, wallBotY],[wallR, wallBotY],
+    [cx,    eaveY],  [cx,    wallBotY],
+    [cx,    eaveY + (wallBotY-eaveY)*0.5],
+    [wallL + (wallR-wallL)*0.3, eaveY + (wallBotY-eaveY)*0.3],
+    [wallL + (wallR-wallL)*0.7, eaveY + (wallBotY-eaveY)*0.3],
+    [wallL + (wallR-wallL)*0.3, eaveY + (wallBotY-eaveY)*0.7],
+    [wallL + (wallR-wallL)*0.7, eaveY + (wallBotY-eaveY)*0.7],
+  ];
+  const a = pick(anchors);
+  let   b = pick(anchors); while (b === a) b = pick(anchors);
+  webLines.push({ ax: a[0], ay: a[1], bx: b[0], by: b[1], alpha: 0 });
+}
+
+function drawWebLines() {
+  ctx.save();
+  for (const ln of webLines) {
+    ln.alpha = Math.min(0.22, ln.alpha + 0.0007);
+    ctx.strokeStyle = `rgba(175, 198, 238, ${ln.alpha})`;
+    ctx.lineWidth   = 0.5;
+    ctx.beginPath();
+    ctx.moveTo(ln.ax, ln.ay);
+    ctx.lineTo(ln.bx, ln.by);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ── Rain streaks ──────────────────────────────────────────────────────────────
+const RAIN = Array.from({ length: 55 }, () => ({
+  x: rand(0, 1), y: rand(0, 1),
+  len: rand(0.038, 0.105),
+  vy:  rand(0.003, 0.007),
+  a:   rand(0.04, 0.22),
+}));
+
+function drawRain() {
+  ctx.save();
+  ctx.lineWidth = 0.7;
+  for (const r of RAIN) {
+    ctx.strokeStyle = `rgba(195,208,228,${r.a})`;
+    ctx.beginPath();
+    ctx.moveTo(r.x * W, r.y * H);
+    ctx.lineTo(r.x * W, (r.y + r.len) * H);
+    ctx.stroke();
+    r.y += r.vy;
+    if (r.y > 1 + r.len) { r.y = -r.len; r.x = rand(0, 1); }
+  }
+  ctx.restore();
+}
+
+// ── Particle pool ─────────────────────────────────────────────────────────────
+const POOL = Array.from({ length: 7 }, () => new SeaweedParticle());
+let spawnClock = 0;
+
+function tickSpawn(dt) {
+  spawnClock += dt;
+  if (spawnClock > 2400) {
+    spawnClock = 0;
+    const old = POOL.filter(p => p.landed && p.age > 9000)
+                    .sort((a, b) => b.age - a.age)[0];
+    if (old) old.reset();
+  }
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────────
+let lastTs = 0;
+function loop(ts) {
+  const dt = ts - lastTs; lastTs = ts;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.16)';
+  ctx.fillRect(0, 0, W, H);
+
+  drawRain();
+  drawWebLines();
+  drawHouse();
+
+  for (const p of POOL) { p.update(dt); p.draw(); p.drawText(); }
+  tickSpawn(dt);
+
+  requestAnimationFrame(loop);
+}
+
+// init after first resize so LUT is ready
+resize();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
